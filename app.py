@@ -1,70 +1,93 @@
-# ------------------ Imports ------------------
-from fastapi import FastAPI, UploadFile, File, HTTPException, Header
-from fastapi.responses import JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
-from ultralytics import YOLO
-import shutil
+# app.py
 import os
+import io
+import requests
+from fastapi import FastAPI, UploadFile, File, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from PIL import Image
+from ultralytics import YOLO
 
-# ------------------ API Key ------------------
-API_KEY = "guardianx-secret"  # Change this if you want a different secret
+# -----------------------------
+# CONFIGURATION
+# -----------------------------
+API_KEY = os.getenv("API_KEY", "your_default_api_key")  # Use Render environment variable for security
+MODEL_URL = "https://drive.google.com/uc?export=download&id=1ptBaGI4y1XJ0yb1em8Takwv-aXRCe3S_"  # replace with your cloud storage link
+MODEL_PATH = "best.pt"
 
-# ------------------ FastAPI App ------------------
-app = FastAPI(title="GuardianX PPE Detection")
+# -----------------------------
+# INITIALIZE APP
+# -----------------------------
+app = FastAPI(title="GuardianX PPE Detection API")
 
-# ------------------ CORS Middleware ------------------
+# CORS for frontend integration
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # For testing; later replace * with frontend IP/URL
+    allow_origins=["*"],  # or your frontend URL
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# ------------------ Load YOLO Model ------------------
-model = YOLO(r"runs\detect\train4\weights\best.pt")  # Update path if needed
+# -----------------------------
+# DOWNLOAD MODEL IF NOT PRESENT
+# -----------------------------
+if not os.path.exists(MODEL_PATH):
+    print("Downloading YOLO model...")
+    r = requests.get(MODEL_URL, stream=True)
+    r.raise_for_status()
+    with open(MODEL_PATH, "wb") as f:
+        for chunk in r.iter_content(chunk_size=8192):
+            f.write(chunk)
+    print("Model downloaded successfully.")
 
-# ------------------ Health Endpoint ------------------
-@app.get("/health")
-def health_check():
-    return {"status": "OK"}
+# -----------------------------
+# LOAD MODEL
+# -----------------------------
+model = YOLO(MODEL_PATH)
 
-# ------------------ PPE Detection Endpoint ------------------
-@app.post("/v1/detect")
-async def detect_ppe(file: UploadFile = File(...), x_api_key: str = Header(None)):
-    # 1️⃣ Check API key
+# -----------------------------
+# HELPER FUNCTION: API KEY VERIFICATION
+# -----------------------------
+def verify_api_key(x_api_key: str = Header(...)):
     if x_api_key != API_KEY:
-        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        raise HTTPException(status_code=401, detail="Unauthorized")
 
-    # 2️⃣ Save uploaded image temporarily
-    temp_image_path = f"temp_{file.filename}"
-    with open(temp_image_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+# -----------------------------
+# ROUTES
+# -----------------------------
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
-    # 3️⃣ Run YOLO detection
-    results = model(temp_image_path)
-    detected = [model.names[int(box.cls)] for r in results for box in r.boxes]
+@app.post("/v1/detect")
+async def detect(file: UploadFile = File(...), x_api_key: str = Header(...)):
+    # Check API key
+    verify_api_key(x_api_key)
 
-    # 4️⃣ PPE compliance logic
-    helmet = "Helmet" in detected
-    vest = "safety vest" in detected
-    person = "people" in detected or "Person" in detected
-    without = "without" in detected
+    # Read image
+    try:
+        contents = await file.read()
+        image = Image.open(io.BytesIO(contents)).convert("RGB")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid image: {e}")
 
-    # 5️⃣ Prepare JSON response
-    response = {
-        "Person": "✅" if person else "❌",
-        "Helmet": "✅" if helmet else "❌",
-        "Safety Vest": "✅" if vest else "❌",
-        "Without PPE": "⚠️" if without else "✅ Safe",
-        "Detected Classes": detected
-    }
+    # Run detection
+    results = model(image)  # Returns YOLO result object
+    detections = []
 
-    # 6️⃣ Save annotated image
-    annotated_path = f"annotated_{file.filename}"
-    results[0].plot(annotated_path)
+    # Extract detections
+    for result in results:
+        for box in result.boxes.xyxy.tolist():  # x1, y1, x2, y2
+            detections.append({
+                "bbox": box,
+                "confidence": float(result.boxes.conf[0]),
+                "class": model.names[int(result.boxes.cls[0])]
+            })
 
-    # 7️⃣ Remove temporary upload
-    os.remove(temp_image_path)
+    return {"detections": detections}
 
-    return JSONResponse(content=response)
+# -----------------------------
+# RUN APP
+# -----------------------------
+# For Render, no need for uvicorn.run; Render handles this automatically
+# If running locally: uvicorn app:app --host 0.0.0.0 --port 8000

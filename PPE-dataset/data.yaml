@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 10
+names: ['Boots', 'Ear-protection', 'Glass', 'Glove', 'Helmet', 'Mask', 'Person', 'people', 'safety vest', 'without']
+
+roboflow:
+  workspace: arzhizoo
+  project: ppe-detection-vkqtx
+  version: 2
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/arzhizoo/ppe-detection-vkqtx/dataset/2
